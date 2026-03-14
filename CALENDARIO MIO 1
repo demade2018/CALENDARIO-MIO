@@ -1,0 +1,415 @@
+import 'package:flutter/material.dart';
+import 'package:table_calendar/table_calendar.dart';
+import 'package:intl/date_symbol_data_local.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+import 'dart:convert';
+
+void main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await initializeDateFormatting('it_IT', null);
+  runApp(const MyApp());
+}
+
+class MyApp extends StatelessWidget {
+  const MyApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      debugShowCheckedModeBanner: false,
+      title: 'Calendario Turni Pro',
+      localizationsDelegates: const [
+        GlobalMaterialLocalizations.delegate,
+        GlobalWidgetsLocalizations.delegate,
+        GlobalCupertinoLocalizations.delegate,
+      ],
+      supportedLocales: const [Locale('it', 'IT')],
+      locale: const Locale('it', 'IT'),
+      theme: ThemeData(useMaterial3: true, colorSchemeSeed: Colors.blue, brightness: Brightness.light),
+      darkTheme: ThemeData(useMaterial3: true, colorSchemeSeed: Colors.blue, brightness: Brightness.dark),
+      themeMode: ThemeMode.system,
+      home: const MainPage(),
+    );
+  }
+}
+
+class MainPage extends StatefulWidget {
+  const MainPage({super.key});
+
+  @override
+  State<MainPage> createState() => _MainPageState();
+}
+
+class _MainPageState extends State<MainPage> {
+  DateTime _focusedDay = DateTime.now();
+  DateTime? _selectedDay;
+  DateTime? _dataInizioRotazione;
+  int _indiceInizio = 0;
+  String _tipoRotazione = "FONDAMENTE NOVE";
+  Map<String, dynamic> _eccezioniGiornaliere = {};
+
+  final List<String> _sequenzaBase = [
+    "al", "ri", "11", "14", "di", "ri", "17", "di", "37", "al", "ri", "35",
+    "3", "23", "ri", "22", "31", "2", "al", "ri", "13", "di", "36", "al",
+    "ri", "38", "di", "m204", "ri", "12", "m205", "26", "al", "ri", "20",
+    "di", "5", "ri", "29", "7", "di", "al", "ri", "18", "9", "4", "ri",
+    "15", "di", "21", "34", "10", "1", "ri", "6", "16", "33", "al", "ri",
+    "39", "25", "ri", "32", "27", "8"
+  ];
+
+  late List<String> _schemaStandardCompleto;
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedDay = _focusedDay;
+    _preparaSchema();
+    _loadData();
+  }
+
+  void _preparaSchema() {
+    List<String> finale = [];
+    for (var turno in _sequenzaBase) {
+      String t = turno.toLowerCase().trim();
+      String nome = (RegExp(r'^\d+$').hasMatch(t)) ? "4P${t.padLeft(2, '0')}" : t.toUpperCase();
+      if (t == "al" || t == "ri") {
+        finale.add(nome);
+      } else {
+        finale.add(nome);
+        finale.add(nome);
+      }
+    }
+    _schemaStandardCompleto = finale;
+  }
+
+  Future<void> _loadData() async {
+    final prefs = await SharedPreferences.getInstance();
+    setState(() {
+      _tipoRotazione = prefs.getString('tipo_rot') ?? "FONDAMENTE NOVE";
+      final String? dStr = prefs.getString('data_inizio_rot');
+      if (dStr != null) _dataInizioRotazione = DateTime.parse(dStr);
+      _indiceInizio = prefs.getInt('indice_inizio_rot') ?? 0;
+      final String? eccStr = prefs.getString('eccezioni');
+      if (eccStr != null) _eccezioniGiornaliere = json.decode(eccStr);
+    });
+  }
+
+  Future<void> _saveAll() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('tipo_rot', _tipoRotazione);
+    if (_dataInizioRotazione != null) await prefs.setString('data_inizio_rot', _dataInizioRotazione!.toIso8601String());
+    await prefs.setInt('indice_inizio_rot', _indiceInizio);
+    await prefs.setString('eccezioni', json.encode(_eccezioniGiornaliere));
+  }
+
+  Map<String, dynamic>? _getDatiGiorno(DateTime date) {
+    String key = "${date.year}-${date.month}-${date.day}";
+    if (_eccezioniGiornaliere.containsKey(key)) return _eccezioniGiornaliere[key];
+    if (_dataInizioRotazione == null) return null;
+    final diff = DateTime(date.year, date.month, date.day).difference(
+      DateTime(_dataInizioRotazione!.year, _dataInizioRotazione!.month, _dataInizioRotazione!.day)
+    ).inDays;
+
+    String turnoAuto = "";
+    if (_tipoRotazione == "DISPONIBILE 5-1") {
+      int mod = diff % 6; if (mod < 0) mod += 6;
+      turnoAuto = (mod == 0) ? "RI" : "DISP";
+    } else if (_tipoRotazione == "DISPONIBILE 6-1 / 6-2") {
+      int mod = diff % 15; if (mod < 0) mod += 15;
+      if (mod == 6 || mod == 14) turnoAuto = "RI";
+      else if (mod == 13) turnoAuto = "AL";
+      else turnoAuto = "DISP";
+    } else {
+      int idx = (diff + _indiceInizio) % _schemaStandardCompleto.length;
+      if (idx < 0) idx += _schemaStandardCompleto.length;
+      turnoAuto = _schemaStandardCompleto[idx];
+    }
+    return {"turno": turnoAuto, "isAuto": true};
+  }
+
+  Color _getColore(String turno) {
+    String t = turno.toUpperCase();
+    if (t == "RI" || t == "AL" || t == "SOSPESO RIPOSO") return Colors.greenAccent.shade700;
+    if (t == "FERIE" || t == "PRT") return Colors.purpleAccent;
+    if (t == "DI") return Colors.orange.shade800;
+    return Colors.blue.shade800;
+  }
+
+  void _mostraMenuGiorno(DateTime date) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(25))),
+      builder: (context) => DraggableScrollableSheet(
+        initialChildSize: 0.7,
+        expand: false,
+        builder: (context, scrollController) => SingleChildScrollView(
+          controller: scrollController,
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            children: [
+              Text("Gestione ${date.day}/${date.month}", style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+              const Divider(),
+              _buildOpzioneMenu("SOSPESO RIPOSO", Icons.block, date),
+              _buildOpzioneMenu("FERIE", Icons.beach_access, date),
+              _buildOpzioneMenu("PRT", Icons.timer_off, date),
+              ListTile(
+                leading: const Icon(Icons.add_alarm, color: Colors.orange),
+                title: const Text("AGGIUNGI STRAORDINARI"),
+                onTap: () { Navigator.pop(context); _inserisciStraordinari(date); },
+              ),
+              const Divider(),
+              const Text("CAMBIO TURNO MANUALE", style: TextStyle(fontWeight: FontWeight.bold)),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 8, runSpacing: 8,
+                children: _schemaStandardCompleto.toSet().map((t) => ActionChip(
+                  label: Text(t),
+                  onPressed: () { _salvaEccezione(date, {"turno": t}); Navigator.pop(context); },
+                )).toList(),
+              ),
+              const SizedBox(height: 20),
+              TextButton.icon(
+                onPressed: () { _rimuoviEccezione(date); Navigator.pop(context); },
+                icon: const Icon(Icons.refresh, color: Colors.red),
+                label: const Text("RIPRISTINA TURNO ORIGINALE", style: TextStyle(color: Colors.red)),
+              )
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildOpzioneMenu(String titolo, IconData icon, DateTime date) {
+    return ListTile(
+      leading: Icon(icon, color: Colors.blue),
+      title: Text(titolo),
+      onTap: () { _salvaEccezione(date, {"turno": titolo}); Navigator.pop(context); },
+    );
+  }
+
+  void _inserisciStraordinari(DateTime date) {
+    TextEditingController _controller = TextEditingController();
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text("Ore Straordinario"),
+        content: TextField(
+          controller: _controller, 
+          keyboardType: const TextInputType.numberWithOptions(decimal: true), 
+          decoration: const InputDecoration(hintText: "Esempio: 2.5")
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context), child: const Text("Annulla")),
+          ElevatedButton(onPressed: () {
+            var datiCorrenti = _getDatiGiorno(date) ?? {};
+            Map<String, dynamic> nuoviDati = Map.from(datiCorrenti);
+            nuoviDati["extra"] = _controller.text;
+            nuoviDati.remove("isAuto");
+            _salvaEccezione(date, nuoviDati);
+            Navigator.pop(context);
+          }, child: const Text("Salva")),
+        ],
+      ),
+    );
+  }
+
+  void _salvaEccezione(DateTime date, Map<String, dynamic> dati) {
+    String key = "${date.year}-${date.month}-${date.day}";
+    setState(() { _eccezioniGiornaliere[key] = dati; });
+    _saveAll();
+  }
+
+  void _rimuoviEccezione(DateTime date) {
+    String key = "${date.year}-${date.month}-${date.day}";
+    setState(() { _eccezioniGiornaliere.remove(key); });
+    _saveAll();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(_tipoRotazione, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+        actions: [IconButton(icon: const Icon(Icons.settings), onPressed: _chiediTipoRotazione)],
+      ),
+      body: SingleChildScrollView(
+        child: Column(
+          children: [
+            TableCalendar(
+              locale: 'it_IT',
+              firstDay: DateTime.utc(2023), lastDay: DateTime.utc(2030),
+              focusedDay: _focusedDay,
+              startingDayOfWeek: StartingDayOfWeek.monday,
+              selectedDayPredicate: (day) => isSameDay(_selectedDay, day),
+              onDaySelected: (sel, foc) => setState(() { _selectedDay = sel; _focusedDay = foc; }),
+              onDayLongPressed: (sel, foc) => _mostraMenuGiorno(sel),
+              onPageChanged: (foc) => setState(() => _focusedDay = foc),
+              rowHeight: 95,
+              headerStyle: HeaderStyle(
+                formatButtonVisible: false,
+                titleCentered: false, // Titolo a sinistra
+                titleTextStyle: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: Colors.blue),
+                leftChevronIcon: Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(color: Colors.blue.withOpacity(0.1), borderRadius: BorderRadius.circular(8)),
+                  child: const Icon(Icons.chevron_left, color: Colors.blue),
+                ),
+                rightChevronIcon: Container(
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(color: Colors.blue.withOpacity(0.1), borderRadius: BorderRadius.circular(8)),
+                  child: const Icon(Icons.chevron_right, color: Colors.blue),
+                ),
+                leftChevronMargin: const EdgeInsets.only(left: 10, right: 2),
+                rightChevronMargin: const EdgeInsets.symmetric(horizontal: 2),
+              ),
+              calendarBuilders: CalendarBuilders(
+                defaultBuilder: (c, d, f) => _buildCell(d, isDark),
+                todayBuilder: (c, d, f) => _buildCell(d, isDark, isToday: true),
+                selectedBuilder: (c, d, f) => _buildCell(d, isDark, isSel: true),
+              ),
+            ),
+            if (_selectedDay != null) _buildInfoPanel(isDark),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCell(DateTime day, bool isDark, {bool isToday = false, bool isSel = false}) {
+    final dati = _getDatiGiorno(day);
+    final turno = dati?["turno"];
+    final extra = dati?["extra"];
+
+    return Container(
+      margin: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: isSel ? Colors.blue.withOpacity(0.1) : (isDark ? Colors.white10 : Colors.white),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: isSel ? Colors.blue : (isToday ? Colors.red : Colors.grey.withOpacity(0.2)), width: isSel ? 2 : 1),
+      ),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Text("${day.day}", style: TextStyle(fontSize: 18, fontWeight: isToday ? FontWeight.bold : FontWeight.w600, color: isToday ? Colors.red : null)),
+          if (turno != null)
+            Container(
+              width: double.infinity, margin: const EdgeInsets.symmetric(horizontal: 4),
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              decoration: BoxDecoration(color: _getColore(turno), borderRadius: BorderRadius.circular(6)),
+              child: Center(child: Text(turno, style: const TextStyle(fontSize: 10, color: Colors.white, fontWeight: FontWeight.w900))),
+            ),
+          if (extra != null && extra.toString().isNotEmpty)
+            Text("+$extra h", style: const TextStyle(fontSize: 11, color: Colors.orange, fontWeight: FontWeight.bold)),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildInfoPanel(bool isDark) {
+    final dati = _getDatiGiorno(_selectedDay!);
+    final turno = dati?["turno"] ?? "---";
+    final extra = dati?["extra"];
+    return Container(
+      margin: const EdgeInsets.all(16), padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(color: isDark ? Colors.white10 : Colors.white, borderRadius: BorderRadius.circular(20), boxShadow: [BoxShadow(color: Colors.black12, blurRadius: 10)]),
+      child: Column(
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text("GIORNO: ${_selectedDay!.day}/${_selectedDay!.month}", style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
+                if (extra != null) Text("Straordinari: $extra ore", style: const TextStyle(color: Colors.orange, fontWeight: FontWeight.bold)),
+              ]),
+              Chip(label: Text(turno, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold)), backgroundColor: _getColore(turno)),
+            ],
+          ),
+          const SizedBox(height: 10),
+          ElevatedButton.icon(onPressed: () => _mostraMenuGiorno(_selectedDay!), icon: const Icon(Icons.edit), label: const Text("MODIFICA GIORNO")),
+        ],
+      ),
+    );
+  }
+
+  void _chiediTipoRotazione() {
+    final list = ["FONDAMENTE NOVE", "PIAZZALE ROMA", "SAN ZACCARIA", "LIDO", "L12", "L13", "L14", "L17", "DISPONIBILE 5-1", "DISPONIBILE 6-1 / 6-2"];
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => AlertDialog(
+        title: const Text("⚙️ IMPOSTA ROTAZIONE"),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: ListView.separated(
+            shrinkWrap: true,
+            itemCount: list.length,
+            separatorBuilder: (c, i) => const SizedBox(height: 8),
+            itemBuilder: (context, i) => ListTile(
+              tileColor: Colors.blue.withOpacity(0.1),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+              title: Text(list[i], style: const TextStyle(fontWeight: FontWeight.bold)),
+              onTap: () {
+                Navigator.pop(context);
+                if (list[i].contains("DISPONIBILE")) _setupSpeciale(list[i]);
+                else _setupStandard(list[i]);
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _setupStandard(String nome) async {
+    DateTime? data = await _pickDate("Data di oggi");
+    if (data == null) return;
+    Set<String> visti = {};
+    List<Map<String, dynamic>> opzioniUniche = [];
+    for (int i = 0; i < _schemaStandardCompleto.length; i++) {
+      String t = _schemaStandardCompleto[i];
+      if (t.contains("4P") && !visti.contains(t)) {
+        visti.add(t);
+        opzioniUniche.add({'n': t, 'idx': i});
+      }
+    }
+    opzioniUniche.sort((a, b) => a['n'].compareTo(b['n']));
+    if (!mounted) return;
+    showDialog(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text("🎯 CHE TURNO FAI?"),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: ListView.builder(
+            shrinkWrap: true,
+            itemCount: opzioniUniche.length,
+            itemBuilder: (context, i) => ListTile(
+              title: Text(opzioniUniche[i]['n']),
+              onTap: () {
+                setState(() { _tipoRotazione = nome; _dataInizioRotazione = data; _indiceInizio = opzioniUniche[i]['idx']; });
+                _saveAll();
+                Navigator.pop(context);
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _setupSpeciale(String nome) async {
+    DateTime? data = await _pickDate("Primo giorno di RI");
+    if (data != null) {
+      setState(() { _tipoRotazione = nome; _dataInizioRotazione = data; _indiceInizio = 0; });
+      _saveAll();
+    }
+  }
+
+  Future<DateTime?> _pickDate(String help) {
+    return showDatePicker(context: context, initialDate: DateTime.now(), firstDate: DateTime(2023), lastDate: DateTime(2030), helpText: help);
+  }
+}
